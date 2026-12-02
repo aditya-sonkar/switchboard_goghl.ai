@@ -554,7 +554,6 @@ export function App() {
               <span className="logo-mark">S</span>
               <h1>Switchboard</h1>
             </div>
-            <span className="login-pill">Team Inbox</span>
           </div>
           <p className="login-sub">
             Sign in to handle customer threads in real time, claim conversations, and share end-to-end encrypted internal notes.
