@@ -104,17 +104,6 @@ select {
   border-color: #1d74f5;
 }
 
-.btn-sso {
-  background: #1d74f5;
-  border-color: #1d74f5;
-  color: #ffffff;
-}
-
-.btn-sso:hover:not(:disabled) {
-  background: #1560d4;
-  border-color: #1560d4;
-}
-
 /* ---------- Buttons ---------- */
 .btn {
   display: inline-flex;
@@ -141,6 +130,17 @@ select {
 .btn:disabled {
   opacity: 0.45;
   cursor: not-allowed;
+}
+
+.btn-sso {
+  background: #1d74f5;
+  border-color: #1d74f5;
+  color: #ffffff;
+}
+
+.btn-sso:hover:not(:disabled) {
+  background: #1560d4;
+  border-color: #1560d4;
 }
 
 .btn-dark {
