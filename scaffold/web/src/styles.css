@@ -156,6 +156,22 @@ body {
   padding: 10px 12px;
   border-bottom: 1px solid #e5e7eb;
   display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.search-input {
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 8px;
+  border: 1px solid #d1d5db;
+  font: inherit;
+  font-size: 13px;
+  background: #f9fafb;
+}
+
+.filter-row {
+  display: flex;
   gap: 6px;
 }
 
@@ -335,6 +351,18 @@ body {
   color: #ffffff;
 }
 
+.msg-row.note {
+  align-self: center;
+  align-items: center;
+  max-width: 82%;
+}
+
+.msg-row.note .msg-bubble {
+  background: #fef3c7;
+  border: 1px dashed #f59e0b;
+  color: #78350f;
+}
+
 .msg-foot {
   margin-top: 3px;
   font-size: 11px;
@@ -361,12 +389,59 @@ body {
   font-weight: 600;
 }
 
-.composer {
-  padding: 14px 20px;
+.composer-wrap {
   background: #ffffff;
   border-top: 1px solid #e5e7eb;
+}
+
+.composer-tabs {
+  display: flex;
+  gap: 6px;
+  padding: 10px 20px 0;
+}
+
+.composer-tab {
+  padding: 5px 11px;
+  border-radius: 8px;
+  border: 1px solid #d1d5db;
+  background: #f9fafb;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  color: #374151;
+}
+
+.composer-tab.active-reply {
+  background: #eff6ff;
+  border-color: #2563eb;
+  color: #1d4ed8;
+}
+
+.composer-tab.active-note {
+  background: #fef3c7;
+  border-color: #d97706;
+  color: #92400e;
+}
+
+.composer {
+  padding: 10px 20px 14px;
   display: flex;
   gap: 10px;
+}
+
+.composer.note-mode textarea {
+  background: #fffbeb;
+  border-color: #f59e0b;
+}
+
+.btn-note {
+  background: #d97706;
+  border-color: #d97706;
+  color: #ffffff;
+}
+
+.btn-note:hover:not(:disabled) {
+  background: #b45309;
 }
 
 .composer textarea {

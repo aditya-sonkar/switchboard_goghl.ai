@@ -1,4 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  decryptNote,
+  encryptNoteForRecipients,
+  getOrCreateAgentKeypair,
+  type AgentKeypair,
+  type EncryptedNotePayload,
+} from './e2ee';
 
 interface WorkspaceMembership {
   id: string;
@@ -24,10 +31,11 @@ interface ConversationSummary {
 
 interface MessageItem {
   id: string;
-  direction: 'inbound' | 'outbound';
+  direction: 'inbound' | 'outbound' | 'note';
   text: string;
   status?: 'queued' | 'sent' | 'delivered' | 'failed';
   clientRef?: string;
+  authorLabel?: string;
   timestamp: string;
 }
 
@@ -41,6 +49,7 @@ interface WsFrame {
   client_ref?: string;
   status?: string;
   assignee?: string | null;
+  note?: EncryptedNotePayload;
 }
 
 type FilterMode = 'all' | 'open' | 'mine' | 'closed';
@@ -48,13 +57,17 @@ const PAGE_SIZE = 25;
 
 export function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
+  const [keypair, setKeypair] = useState<AgentKeypair | null>(null);
   const [workspace, setWorkspace] = useState<string>('');
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
   const [filter, setFilter] = useState<FilterMode>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [selectedContact, setSelectedContact] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageItem[]>([]);
+  const [notes, setNotes] = useState<MessageItem[]>([]);
+  const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
   const [replyText, setReplyText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -63,6 +76,10 @@ export function App() {
   const lastSeqRef = useRef<number>(-1);
   const selectedContactRef = useRef<string | null>(null);
   selectedContactRef.current = selectedContact;
+  const keypairRef = useRef<AgentKeypair | null>(null);
+  keypairRef.current = keypair;
+  const userRef = useRef<User | null | undefined>(undefined);
+  userRef.current = user;
 
   useEffect(() => {
     fetch('/api/me', { credentials: 'include' })
@@ -81,37 +98,105 @@ export function App() {
       });
   }, []);
 
-  const loadConversations = useCallback(
-    async (ws: string, off: number) => {
-      if (!ws) return;
-      const res = await fetch(
-        `/api/conversations?workspace=${encodeURIComponent(ws)}&limit=${PAGE_SIZE}&offset=${off}`,
-        { credentials: 'include' }
-      );
-      if (!res.ok) return;
-      const data = (await res.json()) as { items: ConversationSummary[]; total: number };
-      setConversations(data.items);
-      setTotal(data.total);
+  // Initialize & publish agent's public ECDH P-256 key; private key stays in browser storage.
+  useEffect(() => {
+    if (!user) {
+      setKeypair(null);
+      return;
+    }
+    let cancelled = false;
+    void (async () => {
+      try {
+        const kp = await getOrCreateAgentKeypair(user.sub);
+        if (cancelled) return;
+        setKeypair(kp);
+        await fetch('/api/e2ee/keys', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ publicKeyJwk: kp.publicKeyJwk }),
+        });
+      } catch {
+        // Non-fatal: messaging still works even if WebCrypto is unavailable
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
+  const decodeEncryptedNote = useCallback(
+    async (
+      raw: EncryptedNotePayload,
+      ws: string,
+      contact: string,
+      activeUser: User,
+      kp: AgentKeypair | null
+    ): Promise<MessageItem> => {
+      let text = 'Encrypted note (key not available on this device)';
+      if (kp) {
+        const res = await decryptNote(raw, activeUser.sub, kp.privateKey, ws, contact);
+        if (res.ok) text = res.text;
+      }
+      return {
+        id: raw.noteId,
+        direction: 'note',
+        text,
+        authorLabel: raw.authorName || raw.authorSub,
+        timestamp: raw.createdAt,
+      };
     },
     []
   );
 
-  const loadMessages = useCallback(async (ws: string, contact: string) => {
-    if (!ws || !contact) return;
+  const loadConversations = useCallback(async (ws: string, off: number) => {
+    if (!ws) return;
     const res = await fetch(
-      `/api/conversations/${encodeURIComponent(contact)}/messages?workspace=${encodeURIComponent(ws)}`,
+      `/api/conversations?workspace=${encodeURIComponent(ws)}&limit=${PAGE_SIZE}&offset=${off}`,
       { credentials: 'include' }
     );
     if (!res.ok) return;
-    const data = (await res.json()) as { messages: MessageItem[] };
-    setMessages(data.messages);
+    const data = (await res.json()) as { items: ConversationSummary[]; total: number };
+    setConversations(data.items);
+    setTotal(data.total);
   }, []);
+
+  const loadThread = useCallback(
+    async (ws: string, contact: string) => {
+      if (!ws || !contact || !userRef.current) return;
+      const [msgRes, noteRes] = await Promise.all([
+        fetch(
+          `/api/conversations/${encodeURIComponent(contact)}/messages?workspace=${encodeURIComponent(ws)}`,
+          { credentials: 'include' }
+        ),
+        fetch(
+          `/api/conversations/${encodeURIComponent(contact)}/notes?workspace=${encodeURIComponent(ws)}`,
+          { credentials: 'include' }
+        ),
+      ]);
+      if (msgRes.ok) {
+        const data = (await msgRes.json()) as { messages: MessageItem[] };
+        setMessages(data.messages);
+      }
+      if (noteRes.ok && userRef.current) {
+        const data = (await noteRes.json()) as { notes: EncryptedNotePayload[] };
+        const activeUser = userRef.current;
+        const kp = keypairRef.current;
+        const decoded = await Promise.all(
+          data.notes.map((n) => decodeEncryptedNote(n, ws, contact, activeUser, kp))
+        );
+        setNotes(decoded);
+      }
+    },
+    [decodeEncryptedNote]
+  );
 
   useEffect(() => {
     if (!workspace) return;
     setOffset(0);
     setSelectedContact(null);
     setMessages([]);
+    setNotes([]);
     lastSeqRef.current = -1;
     void loadConversations(workspace, 0);
   }, [workspace, loadConversations]);
@@ -124,10 +209,11 @@ export function App() {
   useEffect(() => {
     if (!workspace || !selectedContact) {
       setMessages([]);
+      setNotes([]);
       return;
     }
-    void loadMessages(workspace, selectedContact);
-  }, [workspace, selectedContact, loadMessages]);
+    void loadThread(workspace, selectedContact);
+  }, [workspace, selectedContact, keypair, loadThread]);
 
   // Real-time WebSocket with seq tracking and &after= replay on reconnect
   useEffect(() => {
@@ -235,6 +321,19 @@ export function App() {
                 : c
             )
           );
+        } else if (frame.type === 'note.created' && frame.contact && frame.note && userRef.current) {
+          if (selectedContactRef.current === frame.contact) {
+            const rawNote = frame.note;
+            void decodeEncryptedNote(
+              rawNote,
+              workspace,
+              frame.contact,
+              userRef.current,
+              keypairRef.current
+            ).then((decoded) => {
+              setNotes((prev) => (prev.some((n) => n.id === decoded.id) ? prev : [...prev, decoded]));
+            });
+          }
         }
       };
 
@@ -252,15 +351,32 @@ export function App() {
       socket?.close();
       setWsState('disconnected');
     };
-  }, [user, workspace]);
+  }, [user, workspace, decodeEncryptedNote]);
 
   const filteredConversations = useMemo(() => {
-    if (!user) return conversations;
-    if (filter === 'open') return conversations.filter((c) => c.status === 'open');
-    if (filter === 'closed') return conversations.filter((c) => c.status === 'closed');
-    if (filter === 'mine') return conversations.filter((c) => c.assignee === user.sub);
-    return conversations;
-  }, [conversations, filter, user]);
+    let list = conversations;
+    if (user) {
+      if (filter === 'open') list = list.filter((c) => c.status === 'open');
+      else if (filter === 'closed') list = list.filter((c) => c.status === 'closed');
+      else if (filter === 'mine') list = list.filter((c) => c.assignee === user.sub);
+    }
+    const q = searchQuery.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (c) =>
+          c.contact.toLowerCase().includes(q) ||
+          c.lastMessageText.toLowerCase().includes(q) ||
+          (c.assignee || '').toLowerCase().includes(q)
+      );
+    }
+    return list;
+  }, [conversations, filter, searchQuery, user]);
+
+  const timeline = useMemo(() => {
+    return [...messages, ...notes].sort(
+      (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
+    );
+  }, [messages, notes]);
 
   const selectedConv = useMemo(
     () => conversations.find((c) => c.contact === selectedContact) || null,
@@ -285,11 +401,52 @@ export function App() {
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = replyText.trim();
-    if (!text || !workspace || !selectedContact || sending) return;
+    if (!text || !workspace || !selectedContact || sending || !user) return;
     setSending(true);
     setError(null);
-    const clientRef = crypto.randomUUID();
+
     try {
+      if (composerMode === 'note') {
+        if (!keypair) {
+          setError('Encryption key is not ready yet');
+          return;
+        }
+        const keysRes = await fetch(`/api/e2ee/keys?workspace=${encodeURIComponent(workspace)}`, {
+          credentials: 'include',
+        });
+        const keysData = keysRes.ok
+          ? ((await keysRes.json()) as { keys: Array<{ sub: string; publicKeyJwk: JsonWebKey }> })
+          : { keys: [] };
+
+        const recipientMap = new Map<string, JsonWebKey>();
+        for (const k of keysData.keys) recipientMap.set(k.sub, k.publicKeyJwk);
+        recipientMap.set(user.sub, keypair.publicKeyJwk);
+
+        const recipients = Array.from(recipientMap.entries()).map(([sub, publicKeyJwk]) => ({
+          sub,
+          publicKeyJwk,
+        }));
+        const encrypted = await encryptNoteForRecipients(text, workspace, selectedContact, recipients);
+
+        const res = await fetch(
+          `/api/conversations/${encodeURIComponent(selectedContact)}/notes?workspace=${encodeURIComponent(workspace)}`,
+          {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify(encrypted),
+          }
+        );
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          setError(body.error || `Failed to save note (${res.status})`);
+          return;
+        }
+        setReplyText('');
+        return;
+      }
+
+      const clientRef = crypto.randomUUID();
       const res = await fetch(
         `/api/conversations/${encodeURIComponent(selectedContact)}/reply?workspace=${encodeURIComponent(workspace)}`,
         {
@@ -372,15 +529,16 @@ export function App() {
               </option>
             ))}
           </select>
-          <span title={`WebSocket: ${wsState}`} style={{ fontSize: 12, color: '#6b7280', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+          <span
+            title={`WebSocket: ${wsState}`}
+            style={{ fontSize: 12, color: '#6b7280', display: 'inline-flex', alignItems: 'center', gap: 6 }}
+          >
             <span className={`ws-dot ${wsState}`} />
             {wsState === 'connected' ? 'Live' : wsState === 'reconnecting' ? 'Reconnecting…' : 'Offline'}
           </span>
         </div>
         <div className="topbar-right">
-          <span style={{ fontSize: 13, color: '#374151' }}>
-            {user.name || user.sub}
-          </span>
+          <span style={{ fontSize: 13, color: '#374151' }}>{user.name || user.sub}</span>
           <button className="btn" onClick={handleLogout}>
             Sign out
           </button>
@@ -392,21 +550,30 @@ export function App() {
       <div className="main-grid">
         <aside className="sidebar">
           <div className="sidebar-filters">
-            {(['all', 'open', 'mine', 'closed'] as FilterMode[]).map((m) => (
-              <button
-                key={m}
-                className={`filter-chip ${filter === m ? 'active' : ''}`}
-                onClick={() => setFilter(m)}
-              >
-                {m === 'all' ? 'All' : m === 'open' ? 'Open' : m === 'mine' ? 'Mine' : 'Closed'}
-              </button>
-            ))}
+            <input
+              className="search-input"
+              type="search"
+              placeholder="Search contact or message…"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+            />
+            <div className="filter-row">
+              {(['all', 'open', 'mine', 'closed'] as FilterMode[]).map((m) => (
+                <button
+                  key={m}
+                  className={`filter-chip ${filter === m ? 'active' : ''}`}
+                  onClick={() => setFilter(m)}
+                >
+                  {m === 'all' ? 'All' : m === 'open' ? 'Open' : m === 'mine' ? 'Mine' : 'Closed'}
+                </button>
+              ))}
+            </div>
           </div>
 
           <div className="conv-list">
             {filteredConversations.length === 0 ? (
               <div className="empty-state" style={{ padding: 24 }}>
-                No conversations yet
+                No conversations match
               </div>
             ) : (
               filteredConversations.map((c) => (
@@ -505,10 +672,15 @@ export function App() {
               </div>
 
               <div className="thread-messages">
-                {messages.map((m) => (
+                {timeline.map((m) => (
                   <div key={m.id} className={`msg-row ${m.direction}`}>
                     <div className="msg-bubble">{m.text}</div>
                     <div className="msg-foot">
+                      {m.direction === 'note' && (
+                        <span style={{ color: '#b45309', fontWeight: 600 }}>
+                          Private note (E2EE) · {m.authorLabel}
+                        </span>
+                      )}
                       <span>{new Date(m.timestamp).toLocaleTimeString()}</span>
                       {m.direction === 'outbound' && m.status && (
                         <span className={`status-${m.status}`}>{m.status}</span>
@@ -518,27 +690,52 @@ export function App() {
                 ))}
               </div>
 
-              <form className="composer" onSubmit={(e) => void handleSend(e)}>
-                <textarea
-                  rows={2}
-                  placeholder="Write a reply…"
-                  value={replyText}
-                  onChange={(e) => setReplyText(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) {
-                      e.preventDefault();
-                      void handleSend(e);
-                    }
-                  }}
-                />
-                <button
-                  type="submit"
-                  className="btn btn-primary"
-                  disabled={sending || !replyText.trim()}
+              <div className="composer-wrap">
+                <div className="composer-tabs">
+                  <button
+                    type="button"
+                    className={`composer-tab ${composerMode === 'reply' ? 'active-reply' : ''}`}
+                    onClick={() => setComposerMode('reply')}
+                  >
+                    Reply to customer
+                  </button>
+                  <button
+                    type="button"
+                    className={`composer-tab ${composerMode === 'note' ? 'active-note' : ''}`}
+                    onClick={() => setComposerMode('note')}
+                  >
+                    Private note (E2EE)
+                  </button>
+                </div>
+                <form
+                  className={`composer ${composerMode === 'note' ? 'note-mode' : ''}`}
+                  onSubmit={(e) => void handleSend(e)}
                 >
-                  {sending ? 'Sending…' : 'Send'}
-                </button>
-              </form>
+                  <textarea
+                    rows={2}
+                    placeholder={
+                      composerMode === 'note'
+                        ? 'Write an encrypted internal note (only workspace agents can read)…'
+                        : 'Write a reply to the customer…'
+                    }
+                    value={replyText}
+                    onChange={(e) => setReplyText(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && !e.shiftKey) {
+                        e.preventDefault();
+                        void handleSend(e);
+                      }
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    className={`btn ${composerMode === 'note' ? 'btn-note' : 'btn-primary'}`}
+                    disabled={sending || !replyText.trim()}
+                  >
+                    {sending ? 'Saving…' : composerMode === 'note' ? 'Save note' : 'Send'}
+                  </button>
+                </form>
+              </div>
             </>
           )}
         </section>

@@ -26,6 +26,8 @@ export function createGraderRouter(): Router {
       cols.wsEvents.deleteMany({}),
       cols.counters.deleteMany({}),
       cols.webhookEvents.deleteMany({}),
+      cols.agentKeys.deleteMany({}),
+      cols.privateNotes.deleteMany({}),
       clearWorkspaceRateState(),
     ]);
     res.json({ ok: true });

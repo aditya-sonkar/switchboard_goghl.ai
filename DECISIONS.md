@@ -7,11 +7,12 @@
   - **Outbound reliability & rate limiting**: Replies are persisted to MongoDB (`outbound_messages`, unique on `{ workspace, clientRef }`) before returning `202`. Background workers across every server instance claim due jobs with a 20 s lease (`findOneAndUpdate`), coordinate Pigeon's per-workspace bucket/cooldown in Redis via an atomic Lua token bucket + `Retry-After` cooldown key, and send with `Idempotency-Key: clientRef`.
   - **Atomic claiming & tenant isolation**: Conversation claims use `findOneAndUpdate` on `{ workspace, contact, $or: [{ assignee: null }, { assignee: agent }] }` so concurrent claims allow at most one winner and return `409` to losers. All `/api/*` and `/ws` endpoints validate the Redis-backed OIDC session cookie and workspace membership.
   - **Real-time WebSockets (`GET /ws`)**: Assigns monotonic per-workspace `seq` numbers via an atomic `counters` collection, persists frames to `ws_events`, broadcasts live across instances via Redis Pub/Sub, replays missed frames for `&after=<seq>`, and buffers out-of-order cross-instance arrivals to preserve strictly increasing `seq`.
-- **Frontend (`scaffold/web/src/`)**: React + Vite inbox supporting SSO login, multi-workspace switching, filtered/paginated conversations, live message thread updates, claim/release/close/reopen controls, and outbound status indicators.
+- **Frontend (`scaffold/web/src/`)**: React + Vite inbox supporting SSO login, multi-workspace switching, filtered/paginated conversations, live search, message thread updates, claim/release/close/reopen controls, outbound status indicators, and WebCrypto E2EE private internal notes.
+- **E2E Encrypted Private Notes (`PROTOCOL.md`)**: Agents generate local `ECDH P-256` keys in WebCrypto, publish only public JWKs, and wrap per-note `AES-256-GCM` keys for workspace members so the server stores only ciphertext and wrapped DEK envelopes.
 
 ## What I cut and why
 
-- **Paybox billing (`BONUS_BILLING.md`)**, **Elasticsearch search**, and **E2E encrypted notes (`PROTOCOL.md`)**: Cut intentionally to focus the 2-hour window on core reliability (Levels 1–5), strict tenant isolation, and clean crash/failover behavior.
+- **Paybox billing (`BONUS_BILLING.md`)** and **Elasticsearch search**: Cut intentionally to focus the 2-hour window on core reliability (Levels 1–5), tenant isolation, E2EE private notes, and clean crash/failover behavior (sidebar search filters loaded conversations client-side).
 
 ## Assumptions
 

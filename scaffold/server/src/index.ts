@@ -20,6 +20,14 @@ import {
   setConversationState,
 } from './inbox.js';
 import { handlePigeonWebhook } from './pigeon.js';
+import {
+  createEncryptedNote,
+  isValidPublicJwk,
+  listEncryptedNotes,
+  listWorkspaceAgentKeys,
+  registerAgentPublicKey,
+  validateEncryptedNotePayload,
+} from './notes.js';
 import { closeRedis, getRedis } from './redis.js';
 import { startOutboundWorker, stopOutboundWorker } from './worker.js';
 import { attachWebSocketServer } from './ws.js';
@@ -171,6 +179,54 @@ app.post(
       return;
     }
     res.status(202).json({ ok: true, status: result.status });
+  }
+);
+
+app.post('/api/e2ee/keys', requireAuth, async (req: AuthedRequest, res) => {
+  const publicKeyJwk = req.body?.publicKeyJwk;
+  if (!isValidPublicJwk(publicKeyJwk)) {
+    res.status(400).json({ error: 'valid P-256 publicKeyJwk (without private d) is required' });
+    return;
+  }
+  await registerAgentPublicKey(req.user!, publicKeyJwk);
+  res.json({ ok: true });
+});
+
+app.get('/api/e2ee/keys', requireAuth, requireWorkspaceAccess, async (req, res) => {
+  const workspace = String(req.query.workspace);
+  const keys = await listWorkspaceAgentKeys(workspace);
+  res.json({ keys });
+});
+
+app.get(
+  '/api/conversations/:contact/notes',
+  requireAuth,
+  requireWorkspaceAccess,
+  async (req, res) => {
+    const workspace = String(req.query.workspace);
+    const contact = decodeURIComponent(req.params.contact);
+    const notes = await listEncryptedNotes(workspace, contact);
+    res.json({ notes });
+  }
+);
+
+app.post(
+  '/api/conversations/:contact/notes',
+  requireAuth,
+  requireWorkspaceAccess,
+  async (req: AuthedRequest, res) => {
+    const workspace = String(req.query.workspace || req.body?.workspace);
+    const contact = decodeURIComponent(req.params.contact);
+    const parsed = validateEncryptedNotePayload(req.body);
+    if (!parsed.ok) {
+      res.status(400).json({ error: parsed.error });
+      return;
+    }
+    const note = await createEncryptedNote(req.user!, workspace, contact, parsed);
+    res.status(201).json({
+      noteId: note.noteId,
+      createdAt: note.createdAt.toISOString(),
+    });
   }
 );
 

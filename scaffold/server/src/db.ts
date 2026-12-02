@@ -1,9 +1,11 @@
 import { MongoClient, type Db, type Collection } from 'mongodb';
 import { config } from './config.js';
 import type {
+  AgentKeyDoc,
   ConversationDoc,
   InboundMessageDoc,
   OutboundMessageDoc,
+  PrivateNoteDoc,
   WsEventDoc,
 } from './types.js';
 
@@ -33,6 +35,8 @@ export interface Collections {
   wsEvents: Collection<WsEventDoc>;
   counters: Collection<{ _id: string; seq: number }>;
   webhookEvents: Collection<{ eventId: string; receivedAt: Date }>;
+  agentKeys: Collection<AgentKeyDoc>;
+  privateNotes: Collection<PrivateNoteDoc>;
 }
 
 export async function getCollections(): Promise<Collections> {
@@ -44,6 +48,8 @@ export async function getCollections(): Promise<Collections> {
     wsEvents: db.collection<WsEventDoc>('ws_events'),
     counters: db.collection<{ _id: string; seq: number }>('counters'),
     webhookEvents: db.collection<{ eventId: string; receivedAt: Date }>('webhook_events'),
+    agentKeys: db.collection<AgentKeyDoc>('agent_keys'),
+    privateNotes: db.collection<PrivateNoteDoc>('private_notes'),
   };
 }
 
@@ -61,6 +67,9 @@ export async function ensureIndexes(): Promise<void> {
         cols.outboundMessages.createIndex({ workspace: 1, contact: 1, createdAt: 1 }),
         cols.wsEvents.createIndex({ workspace: 1, seq: 1 }, { unique: true }),
         cols.webhookEvents.createIndex({ eventId: 1 }, { unique: true }),
+        cols.agentKeys.createIndex({ sub: 1 }, { unique: true }),
+        cols.agentKeys.createIndex({ workspaces: 1 }),
+        cols.privateNotes.createIndex({ workspace: 1, contact: 1, createdAt: 1 }),
       ]);
     })();
   }

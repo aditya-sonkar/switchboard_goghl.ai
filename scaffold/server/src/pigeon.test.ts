@@ -5,6 +5,7 @@ import type { Request, Response } from 'express';
 import { hasWorkspaceAccess, parseCookies } from './auth.js';
 import { isValidWorkspace } from './inbox.js';
 import { handlePigeonWebhook, verifyPigeonSignature } from './pigeon.js';
+import { isValidPublicJwk, validateEncryptedNotePayload } from './notes.js';
 
 function sign(secret: string, t: number, body: string): string {
   const v1 = crypto.createHmac('sha256', secret).update(`${t}.${body}`).digest('hex');
@@ -93,4 +94,28 @@ test('parseCookies decodes cookie pairs safely', () => {
   assert.equal(parsed.a, '1');
   assert.equal(parsed.sb_session, 'abc=123');
   assert.equal(parsed.empty, '');
+});
+
+test('E2EE note validation rejects private key material and plaintext fields', () => {
+  const validPub = { kty: 'EC', crv: 'P-256', x: 'abc', y: 'def' };
+  const privLeak = { kty: 'EC', crv: 'P-256', x: 'abc', y: 'def', d: 'secret' };
+
+  assert.equal(isValidPublicJwk(validPub), true);
+  assert.equal(isValidPublicJwk(privLeak), false);
+
+  const goodNote = {
+    ciphertext: 'AAAA',
+    iv: 'BBBB',
+    aad: 'ws_acme|+14155550101',
+    envelopes: [{ recipientSub: 'u_ben', ephPubJwk: validPub, wrapIv: 'CCCC', wrappedDek: 'DDDD' }],
+  };
+  assert.equal(validateEncryptedNotePayload(goodNote).ok, true);
+  assert.equal(validateEncryptedNotePayload({ ...goodNote, text: 'secret' }).ok, false);
+  assert.equal(
+    validateEncryptedNotePayload({
+      ...goodNote,
+      envelopes: [{ recipientSub: 'u_ben', ephPubJwk: privLeak, wrapIv: 'CCCC', wrappedDek: 'DDDD' }],
+    }).ok,
+    false
+  );
 });

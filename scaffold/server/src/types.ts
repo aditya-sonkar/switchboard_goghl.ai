@@ -59,3 +59,30 @@ export interface WsEventDoc {
   frame: WsFrame;
   createdAt: Date;
 }
+
+export interface AgentKeyDoc {
+  sub: string;
+  workspaces: string[];
+  publicKeyJwk: Record<string, unknown>;
+  updatedAt: Date;
+}
+
+export interface NoteEnvelope {
+  recipientSub: string;
+  ephPubJwk: Record<string, unknown>;
+  wrapIv: string;
+  wrappedDek: string;
+}
+
+export interface PrivateNoteDoc {
+  noteId: string;
+  workspace: string;
+  contact: string;
+  authorSub: string;
+  authorName?: string;
+  ciphertext: string;
+  iv: string;
+  aad: string;
+  envelopes: NoteEnvelope[];
+  createdAt: Date;
+}
