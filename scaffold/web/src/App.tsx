@@ -98,6 +98,7 @@ export function App() {
   const [wsState, setWsState] = useState<'connected' | 'reconnecting' | 'disconnected'>('disconnected');
   const [showNav, setShowNav] = useState(true);
   const [showDetails, setShowDetails] = useState(true);
+  const [ssoAccount, setSsoAccount] = useState<string>('u_eli');
 
   const lastSeqRef = useRef<number>(-1);
   const selectedContactRef = useRef<string | null>(null);
@@ -542,11 +543,12 @@ export function App() {
 
   if (user === null) {
     const accounts = [
-      { sub: 'u_asha', name: 'Asha Rao', email: 'asha@acme.test', role: 'ws_acme · admin' },
-      { sub: 'u_ben', name: 'Ben Ortiz', email: 'ben@acme.test', role: 'ws_acme · agent' },
-      { sub: 'u_chloe', name: 'Chloe Martin', email: 'chloe@globex.test', role: 'ws_globex · admin' },
-      { sub: 'u_dev', name: 'Dev Patel', email: 'dev@globex.test', role: 'ws_globex · agent' },
-      { sub: 'u_eli', name: 'Eli Novak', email: 'eli@contractor.test', role: 'acme + globex' },
+      { sub: 'u_eli', label: 'Eli Novak — eli@contractor.test (acme + globex)' },
+      { sub: 'u_asha', label: 'Asha Rao — asha@acme.test (ws_acme · admin)' },
+      { sub: 'u_ben', label: 'Ben Ortiz — ben@acme.test (ws_acme · agent)' },
+      { sub: 'u_chloe', label: 'Chloe Martin — chloe@globex.test (ws_globex · admin)' },
+      { sub: 'u_dev', label: 'Dev Patel — dev@globex.test (ws_globex · agent)' },
+      { sub: '', label: 'Choose account on IdP page…' },
     ];
     return (
       <div className="login-shell">
@@ -560,26 +562,24 @@ export function App() {
           <p className="login-sub">
             Sign in to handle customer threads in real time, claim conversations, and share end-to-end encrypted internal notes.
           </p>
-          <a className="btn btn-sso btn-lg" href="/auth/login">
+          <select
+            className="login-select"
+            aria-label="Select SSO account"
+            value={ssoAccount}
+            onChange={(e) => setSsoAccount(e.target.value)}
+          >
+            {accounts.map((a) => (
+              <option key={a.sub || 'idp'} value={a.sub}>
+                {a.label}
+              </option>
+            ))}
+          </select>
+          <a
+            className="btn btn-sso btn-lg"
+            href={ssoAccount ? `/auth/login?login=${ssoAccount}` : '/auth/login'}
+          >
             Continue with SSO
           </a>
-          <div className="login-divider">Quick sign in (OIDC)</div>
-          <div className="quick-accounts">
-            {accounts.map((a) => (
-              <a key={a.sub} className="quick-account" href={`/auth/login?login=${a.sub}`}>
-                <div className="quick-account-left">
-                  <span className="avatar-circle" style={{ width: 30, height: 30, fontSize: 11 }}>
-                    {initialsForUser(a.name, a.sub)}
-                  </span>
-                  <div>
-                    <div className="quick-account-name">{a.name}</div>
-                    <div className="quick-account-email">{a.email}</div>
-                  </div>
-                </div>
-                <span className="quick-account-role">{a.role}</span>
-              </a>
-            ))}
-          </div>
         </div>
       </div>
     );
