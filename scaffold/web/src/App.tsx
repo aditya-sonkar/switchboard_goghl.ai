@@ -531,9 +531,10 @@ export function App() {
     return (
       <div className="login-shell">
         <div className="login-card">
-          <div className="login-logo">
-            <span className="logo-mark">S</span>
-            <h1>Switchboard</h1>
+          <div className="login-top">
+            <div className="login-logo">
+              <h1>Switchboard</h1>
+            </div>
           </div>
           <p className="login-sub">Loading session…</p>
         </div>
@@ -555,7 +556,6 @@ export function App() {
         <div className="login-card">
           <div className="login-top">
             <div className="login-logo">
-              <span className="logo-mark">S</span>
               <h1>Switchboard</h1>
             </div>
           </div>
@@ -598,9 +598,6 @@ export function App() {
       {/* Far-left Slim Icon Rail */}
       <aside className="icon-rail">
         <div className="rail-group">
-          <span className="logo-mark" title="Switchboard">
-            S
-          </span>
           <button
             className={`rail-btn ${showNav ? 'active' : ''}`}
             title={showNav ? 'Collapse filters sidebar' : 'Expand filters sidebar'}
