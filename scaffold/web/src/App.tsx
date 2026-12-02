@@ -31,11 +31,17 @@ interface ConversationSummary {
 
 interface MessageItem {
   id: string;
-  direction: 'inbound' | 'outbound' | 'note';
+  direction: 'inbound' | 'outbound';
   text: string;
   status?: 'queued' | 'sent' | 'delivered' | 'failed';
   clientRef?: string;
-  authorLabel?: string;
+  timestamp: string;
+}
+
+interface DecodedNote {
+  id: string;
+  authorLabel: string;
+  text: string;
   timestamp: string;
 }
 
@@ -52,7 +58,8 @@ interface WsFrame {
   note?: EncryptedNotePayload;
 }
 
-type FilterMode = 'all' | 'open' | 'mine' | 'closed';
+type InboxScope = 'all' | 'mine' | 'unassigned';
+type StatusScope = 'all' | 'open' | 'closed';
 const PAGE_SIZE = 25;
 
 function initialsForUser(name?: string, sub?: string): string {
@@ -77,14 +84,16 @@ export function App() {
   const [conversations, setConversations] = useState<ConversationSummary[]>([]);
   const [total, setTotal] = useState(0);
   const [offset, setOffset] = useState(0);
-  const [filter, setFilter] = useState<FilterMode>('all');
+  const [inboxScope, setInboxScope] = useState<InboxScope>('all');
+  const [statusScope, setStatusScope] = useState<StatusScope>('all');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedContact, setSelectedContact] = useState<string | null>(null);
   const [messages, setMessages] = useState<MessageItem[]>([]);
-  const [notes, setNotes] = useState<MessageItem[]>([]);
-  const [composerMode, setComposerMode] = useState<'reply' | 'note'>('reply');
+  const [notes, setNotes] = useState<DecodedNote[]>([]);
   const [replyText, setReplyText] = useState('');
-  const [sending, setSending] = useState(false);
+  const [noteText, setNoteText] = useState('');
+  const [sendingReply, setSendingReply] = useState(false);
+  const [savingNote, setSavingNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [wsState, setWsState] = useState<'connected' | 'reconnecting' | 'disconnected'>('disconnected');
 
@@ -147,7 +156,7 @@ export function App() {
       contact: string,
       activeUser: User,
       kp: AgentKeypair | null
-    ): Promise<MessageItem> => {
+    ): Promise<DecodedNote> => {
       let text = 'Encrypted note (key not available on this device)';
       if (kp) {
         const res = await decryptNote(raw, activeUser.sub, kp.privateKey, ws, contact);
@@ -155,9 +164,8 @@ export function App() {
       }
       return {
         id: raw.noteId,
-        direction: 'note',
-        text,
         authorLabel: raw.authorName || raw.authorSub,
+        text,
         timestamp: raw.createdAt,
       };
     },
@@ -368,19 +376,21 @@ export function App() {
   const counts = useMemo(() => {
     return {
       all: conversations.length,
-      open: conversations.filter((c) => c.status === 'open').length,
       mine: user ? conversations.filter((c) => c.assignee === user.sub).length : 0,
+      unassigned: conversations.filter((c) => !c.assignee).length,
+      open: conversations.filter((c) => c.status === 'open').length,
       closed: conversations.filter((c) => c.status === 'closed').length,
     };
   }, [conversations, user]);
 
   const filteredConversations = useMemo(() => {
     let list = conversations;
-    if (user) {
-      if (filter === 'open') list = list.filter((c) => c.status === 'open');
-      else if (filter === 'closed') list = list.filter((c) => c.status === 'closed');
-      else if (filter === 'mine') list = list.filter((c) => c.assignee === user.sub);
-    }
+    if (inboxScope === 'mine' && user) list = list.filter((c) => c.assignee === user.sub);
+    else if (inboxScope === 'unassigned') list = list.filter((c) => !c.assignee);
+
+    if (statusScope === 'open') list = list.filter((c) => c.status === 'open');
+    else if (statusScope === 'closed') list = list.filter((c) => c.status === 'closed');
+
     const q = searchQuery.trim().toLowerCase();
     if (q) {
       list = list.filter(
@@ -391,17 +401,11 @@ export function App() {
       );
     }
     return list;
-  }, [conversations, filter, searchQuery, user]);
-
-  const timeline = useMemo(() => {
-    return [...messages, ...notes].sort(
-      (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
-    );
-  }, [messages, notes]);
+  }, [conversations, inboxScope, statusScope, searchQuery, user]);
 
   useEffect(() => {
     threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [timeline.length, selectedContact]);
+  }, [messages.length, selectedContact]);
 
   const selectedConv = useMemo(
     () => conversations.find((c) => c.contact === selectedContact) || null,
@@ -423,55 +427,15 @@ export function App() {
     await loadConversations(workspace, offset);
   };
 
-  const handleSend = async (e: React.FormEvent) => {
+  const handleSendReply = async (e: React.FormEvent) => {
     e.preventDefault();
     const text = replyText.trim();
-    if (!text || !workspace || !selectedContact || sending || !user) return;
-    setSending(true);
+    if (!text || !workspace || !selectedContact || sendingReply) return;
+    setSendingReply(true);
     setError(null);
 
+    const clientRef = crypto.randomUUID();
     try {
-      if (composerMode === 'note') {
-        if (!keypair) {
-          setError('Encryption key is not ready yet');
-          return;
-        }
-        const keysRes = await fetch(`/api/e2ee/keys?workspace=${encodeURIComponent(workspace)}`, {
-          credentials: 'include',
-        });
-        const keysData = keysRes.ok
-          ? ((await keysRes.json()) as { keys: Array<{ sub: string; publicKeyJwk: JsonWebKey }> })
-          : { keys: [] };
-
-        const recipientMap = new Map<string, JsonWebKey>();
-        for (const k of keysData.keys) recipientMap.set(k.sub, k.publicKeyJwk);
-        recipientMap.set(user.sub, keypair.publicKeyJwk);
-
-        const recipients = Array.from(recipientMap.entries()).map(([sub, publicKeyJwk]) => ({
-          sub,
-          publicKeyJwk,
-        }));
-        const encrypted = await encryptNoteForRecipients(text, workspace, selectedContact, recipients);
-
-        const res = await fetch(
-          `/api/conversations/${encodeURIComponent(selectedContact)}/notes?workspace=${encodeURIComponent(workspace)}`,
-          {
-            method: 'POST',
-            credentials: 'include',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify(encrypted),
-          }
-        );
-        if (!res.ok) {
-          const body = (await res.json().catch(() => ({}))) as { error?: string };
-          setError(body.error || `Failed to save note (${res.status})`);
-          return;
-        }
-        setReplyText('');
-        return;
-      }
-
-      const clientRef = crypto.randomUUID();
       const res = await fetch(
         `/api/conversations/${encodeURIComponent(selectedContact)}/reply?workspace=${encodeURIComponent(workspace)}`,
         {
@@ -503,7 +467,55 @@ export function App() {
             ]
       );
     } finally {
-      setSending(false);
+      setSendingReply(false);
+    }
+  };
+
+  const handleSaveNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text = noteText.trim();
+    if (!text || !workspace || !selectedContact || savingNote || !user) return;
+    if (!keypair) {
+      setError('Encryption key is not ready yet');
+      return;
+    }
+    setSavingNote(true);
+    setError(null);
+    try {
+      const keysRes = await fetch(`/api/e2ee/keys?workspace=${encodeURIComponent(workspace)}`, {
+        credentials: 'include',
+      });
+      const keysData = keysRes.ok
+        ? ((await keysRes.json()) as { keys: Array<{ sub: string; publicKeyJwk: JsonWebKey }> })
+        : { keys: [] };
+
+      const recipientMap = new Map<string, JsonWebKey>();
+      for (const k of keysData.keys) recipientMap.set(k.sub, k.publicKeyJwk);
+      recipientMap.set(user.sub, keypair.publicKeyJwk);
+
+      const recipients = Array.from(recipientMap.entries()).map(([sub, publicKeyJwk]) => ({
+        sub,
+        publicKeyJwk,
+      }));
+      const encrypted = await encryptNoteForRecipients(text, workspace, selectedContact, recipients);
+
+      const res = await fetch(
+        `/api/conversations/${encodeURIComponent(selectedContact)}/notes?workspace=${encodeURIComponent(workspace)}`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(encrypted),
+        }
+      );
+      if (!res.ok) {
+        const body = (await res.json().catch(() => ({}))) as { error?: string };
+        setError(body.error || `Failed to save note (${res.status})`);
+        return;
+      }
+      setNoteText('');
+    } finally {
+      setSavingNote(false);
     }
   };
 
@@ -520,7 +532,7 @@ export function App() {
             <span className="logo-mark">S</span>
             <h1>Switchboard</h1>
           </div>
-          <p className="login-sub">Loading your session…</p>
+          <p className="login-sub">Loading session…</p>
         </div>
       </div>
     );
@@ -535,14 +547,14 @@ export function App() {
             <h1>Switchboard</h1>
           </div>
           <p className="login-sub">
-            Shared multi-tenant support inbox. Collaborate in real time, claim conversations, and keep internal team notes end-to-end encrypted.
+            Shared multi-tenant support inbox. Real-time messaging, atomic conversation claiming, and end-to-end encrypted internal notes.
           </p>
           <div className="login-features">
             <div className="login-feat">Live WebSockets</div>
             <div className="login-feat">Atomic Claiming</div>
             <div className="login-feat">E2EE Notes</div>
           </div>
-          <a className="btn btn-primary btn-lg" href="/auth/login">
+          <a className="btn btn-dark btn-lg" href="/auth/login">
             Sign in with SSO
           </a>
           <div className="login-accounts">
@@ -554,264 +566,420 @@ export function App() {
   }
 
   return (
-    <div className="app-shell">
-      <header className="topbar">
-        <div className="topbar-left">
-          <span className="brand">
-            <span className="logo-mark" style={{ width: 28, height: 28, fontSize: 14, borderRadius: 8 }}>
-              S
-            </span>
-            Switchboard
-          </span>
-          <select
-            className="ws-select"
-            value={workspace}
-            onChange={(e) => setWorkspace(e.target.value)}
-            aria-label="Workspace"
-          >
-            {user.workspaces.map((w) => (
-              <option key={w.id} value={w.id}>
-                {w.id} ({w.role})
-              </option>
-            ))}
-          </select>
-          <span className="status-pill" title={`WebSocket: ${wsState}`}>
-            <span className={`ws-dot ${wsState}`} />
-            {wsState === 'connected' ? 'Live' : wsState === 'reconnecting' ? 'Reconnecting…' : 'Offline'}
-          </span>
-          {keypair && (
-            <span className="status-pill" title="Browser WebCrypto ECDH P-256 key active">
-              🔒 E2EE Active
-            </span>
-          )}
+    <div className="workspace-shell">
+      {error && (
+        <div className="error-toast" onClick={() => setError(null)} role="alert">
+          {error}
         </div>
-        <div className="topbar-right">
-          <span className="user-pill">
-            <span className="user-avatar">{initialsForUser(user.name, user.sub)}</span>
-            {user.name || user.sub}
+      )}
+
+      {/* Far-left Slim Icon Rail */}
+      <aside className="icon-rail">
+        <div className="rail-group">
+          <span className="logo-mark" title="Switchboard">
+            S
           </span>
-          <button className="btn btn-ghost-dark" onClick={handleLogout}>
-            Sign out
+          <button
+            className="rail-btn active"
+            title="Team Inbox"
+            onClick={() => {
+              setInboxScope('all');
+              setStatusScope('all');
+            }}
+          >
+            💬
+          </button>
+          <span
+            className="rail-btn"
+            title={wsState === 'connected' ? 'WebSocket Live' : 'WebSocket Reconnecting'}
+          >
+            <span
+              className={`dot ${wsState === 'connected' ? 'dot-green' : wsState === 'reconnecting' ? 'dot-amber' : 'dot-red'}`}
+            />
+          </span>
+          <span
+            className="rail-btn"
+            title={keypair ? 'E2EE Key Active (ECDH P-256)' : 'Initializing E2EE'}
+          >
+            🔒
+          </span>
+        </div>
+
+        <div className="rail-group">
+          <span className="rail-avatar" title={`${user.name || user.sub} (${user.email || ''})`}>
+            {initialsForUser(user.name, user.sub)}
+          </span>
+          <button className="rail-btn" title="Sign out" onClick={handleLogout}>
+            ⎋
           </button>
         </div>
-      </header>
+      </aside>
 
-      {error && <div className="error-banner">{error}</div>}
+      {/* Column 1: Inbox Navigation */}
+      <aside className="nav-col">
+        <div className="search-wrap">
+          <span className="search-icon">🔍</span>
+          <input
+            className="nav-search"
+            type="search"
+            placeholder="Search chat"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+          />
+        </div>
 
-      <div className="main-grid">
-        <aside className="sidebar">
-          <div className="sidebar-filters">
-            <input
-              className="search-input"
-              type="search"
-              placeholder="Search contact or message…"
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-            />
-            <div className="filter-row">
-              {(['all', 'open', 'mine', 'closed'] as FilterMode[]).map((m) => (
-                <button
-                  key={m}
-                  className={`filter-chip ${filter === m ? 'active' : ''}`}
-                  onClick={() => setFilter(m)}
-                >
-                  {m === 'all'
-                    ? `All (${counts.all})`
-                    : m === 'open'
-                      ? `Open (${counts.open})`
-                      : m === 'mine'
-                        ? `Mine (${counts.mine})`
-                        : `Closed (${counts.closed})`}
-                </button>
-              ))}
-            </div>
-          </div>
+        <div>
+          <div className="nav-section-title">Inbox</div>
+          <button
+            className={`nav-item ${inboxScope === 'all' ? 'active' : ''}`}
+            onClick={() => setInboxScope('all')}
+          >
+            <span className="nav-left">All</span>
+            <span className="nav-count">{counts.all}</span>
+          </button>
+          <button
+            className={`nav-item ${inboxScope === 'mine' ? 'active' : ''}`}
+            onClick={() => setInboxScope('mine')}
+          >
+            <span className="nav-left">Assigned to me</span>
+            <span className="nav-count">{counts.mine}</span>
+          </button>
+          <button
+            className={`nav-item ${inboxScope === 'unassigned' ? 'active' : ''}`}
+            onClick={() => setInboxScope('unassigned')}
+          >
+            <span className="nav-left">Unassigned</span>
+            <span className="nav-count">{counts.unassigned}</span>
+          </button>
+        </div>
 
-          <div className="conv-list">
-            {filteredConversations.length === 0 ? (
-              <div className="empty-state" style={{ padding: 24 }}>
-                No conversations match
-              </div>
-            ) : (
-              filteredConversations.map((c) => (
-                <button
-                  key={c.contact}
-                  className={`conv-item ${selectedContact === c.contact ? 'selected' : ''}`}
-                  onClick={() => setSelectedContact(c.contact)}
-                >
-                  <span className="contact-avatar">{contactBadge(c.contact)}</span>
-                  <div className="conv-body">
-                    <div className="conv-row">
-                      <span className="conv-contact">{c.contact}</span>
-                      <span className={`badge ${c.status === 'open' ? 'badge-open' : 'badge-closed'}`}>
-                        {c.status}
-                      </span>
-                    </div>
-                    <div className="conv-preview">
-                      {c.lastMessageDirection === 'outbound' ? 'You: ' : ''}
-                      {c.lastMessageText || 'No messages yet'}
-                    </div>
-                    <div className="conv-meta">
-                      {c.assignee ? (
-                        <span className={`badge ${c.assignee === user.sub ? 'badge-mine' : 'badge-other'}`}>
-                          {c.assignee === user.sub ? 'Assigned to you' : c.assignee}
-                        </span>
-                      ) : (
-                        <span>Unassigned</span>
-                      )}
-                      <span>·</span>
-                      <span>{new Date(c.lastActivityAt).toLocaleTimeString()}</span>
-                    </div>
-                  </div>
-                </button>
-              ))
-            )}
-          </div>
-
-          <div className="pagination">
-            <button
-              className="btn"
-              disabled={offset === 0}
-              onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
-            >
-              Prev
-            </button>
-            <span>
-              {total === 0 ? '0' : `${offset + 1}–${Math.min(offset + PAGE_SIZE, total)}`} of {total}
+        <div>
+          <div className="nav-section-title">Status</div>
+          <button
+            className={`nav-item ${statusScope === 'all' ? 'active' : ''}`}
+            onClick={() => setStatusScope('all')}
+          >
+            <span className="nav-left">
+              <span className="dot dot-gray" />
+              All
             </span>
+            <span className="nav-count">{counts.all}</span>
+          </button>
+          <button
+            className={`nav-item ${statusScope === 'open' ? 'active' : ''}`}
+            onClick={() => setStatusScope('open')}
+          >
+            <span className="nav-left">
+              <span className="dot dot-green" />
+              Open
+            </span>
+            <span className="nav-count">{counts.open}</span>
+          </button>
+          <button
+            className={`nav-item ${statusScope === 'closed' ? 'active' : ''}`}
+            onClick={() => setStatusScope('closed')}
+          >
+            <span className="nav-left">
+              <span className="dot dot-amber" />
+              Closed
+            </span>
+            <span className="nav-count">{counts.closed}</span>
+          </button>
+        </div>
+
+        <div>
+          <div className="nav-section-title">Workspace</div>
+          {user.workspaces.map((w) => (
             <button
-              className="btn"
-              disabled={offset + PAGE_SIZE >= total}
-              onClick={() => setOffset((o) => o + PAGE_SIZE)}
+              key={w.id}
+              className={`nav-item ${workspace === w.id ? 'active' : ''}`}
+              onClick={() => setWorkspace(w.id)}
             >
-              Next
+              <span className="nav-left">
+                <span className={`dot ${workspace === w.id ? 'dot-blue' : 'dot-gray'}`} />
+                {w.id}
+              </span>
+              <span className="nav-count">{w.role}</span>
             </button>
+          ))}
+        </div>
+
+        <div>
+          <div className="nav-section-title">Agent</div>
+          <div style={{ padding: '4px 8px', fontSize: 12.5, color: '#374151', fontWeight: 500 }}>
+            {user.name || user.sub}
           </div>
-        </aside>
+          <div style={{ padding: '0 8px', fontSize: 11.5, color: '#9ca3af' }}>
+            {wsState === 'connected' ? '● Live WebSocket' : '○ Reconnecting…'}
+          </div>
+        </div>
+      </aside>
 
-        <section className="thread-pane">
-          {!selectedContact ? (
-            <div className="empty-state">
-              <div style={{ fontSize: 16, fontWeight: 600, color: '#334155' }}>
-                Select a conversation
-              </div>
-              <div>Pick a thread from the left to read messages, claim, reply, or leave an E2EE note.</div>
-            </div>
+      {/* Column 2: Conversation List */}
+      <section className="list-col">
+        <div className="list-header">
+          <div className="list-title-row">
+            <span className="list-title">{user.name || user.sub}</span>
+            <span className="mini-tag">{workspace}</span>
+          </div>
+          <div className="pill-row">
+            <button
+              className={`filter-pill ${statusScope === 'open' ? 'active' : ''}`}
+              onClick={() => setStatusScope((s) => (s === 'open' ? 'all' : 'open'))}
+            >
+              Open {statusScope === 'open' ? '×' : ''}
+            </button>
+            <button
+              className={`filter-pill ${inboxScope === 'mine' ? 'active' : ''}`}
+              onClick={() => setInboxScope((s) => (s === 'mine' ? 'all' : 'mine'))}
+            >
+              Mine {inboxScope === 'mine' ? '×' : ''}
+            </button>
+            <span className="filter-pill active">Newest</span>
+          </div>
+        </div>
+
+        <div className="conv-scroll">
+          {filteredConversations.length === 0 ? (
+            <div className="empty-state">No conversations match</div>
           ) : (
-            <>
-              <div className="thread-header">
-                <div className="thread-title-group">
-                  <span className="contact-avatar">{contactBadge(selectedContact)}</span>
-                  <div>
-                    <div style={{ fontWeight: 700, fontSize: 16 }}>{selectedContact}</div>
-                    <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
-                      {selectedConv?.assignee
-                        ? `Claimed by ${selectedConv.assignee === user.sub ? 'you' : selectedConv.assignee}`
-                        : 'Unclaimed'}
-                      {' · '}
-                      {selectedConv?.status || 'open'}
-                    </div>
+            filteredConversations.map((c) => (
+              <button
+                key={c.contact}
+                className={`conv-card ${selectedContact === c.contact ? 'selected' : ''}`}
+                onClick={() => setSelectedContact(c.contact)}
+              >
+                <span className="avatar-circle">{contactBadge(c.contact)}</span>
+                <div className="conv-mid">
+                  <div className="conv-name">{c.contact}</div>
+                  <div className="conv-snippet">
+                    {c.lastMessageDirection === 'outbound' ? 'You: ' : ''}
+                    {c.lastMessageText || 'No messages yet'}
                   </div>
                 </div>
-                <div className="thread-actions">
-                  {selectedConv?.assignee === user.sub ? (
-                    <button className="btn" onClick={() => void handleAction('release')}>
-                      Release
-                    </button>
+                <div className="conv-right">
+                  <span className="conv-time">
+                    {new Date(c.lastActivityAt).toLocaleTimeString([], {
+                      hour: '2-digit',
+                      minute: '2-digit',
+                    })}
+                  </span>
+                  {c.assignee ? (
+                    <span className={`mini-tag ${c.assignee === user.sub ? 'mine' : ''}`}>
+                      {c.assignee === user.sub ? 'You' : c.assignee}
+                    </span>
                   ) : (
-                    <button
-                      className="btn btn-primary"
-                      disabled={Boolean(selectedConv?.assignee && selectedConv.assignee !== user.sub)}
-                      onClick={() => void handleAction('claim')}
-                    >
-                      Claim
-                    </button>
-                  )}
-                  {selectedConv?.status === 'closed' ? (
-                    <button className="btn" onClick={() => void handleAction('reopen')}>
-                      Reopen
-                    </button>
-                  ) : (
-                    <button className="btn" onClick={() => void handleAction('close')}>
-                      Close
-                    </button>
+                    <span className="mini-tag">{c.status}</span>
                   )}
                 </div>
-              </div>
+              </button>
+            ))
+          )}
+        </div>
 
-              <div className="thread-messages">
-                {timeline.map((m) => (
-                  <div key={m.id} className={`msg-row ${m.direction}`}>
-                    <div className="msg-bubble">{m.text}</div>
-                    <div className="msg-foot">
-                      {m.direction === 'note' && (
-                        <span style={{ color: '#b45309', fontWeight: 600 }}>
-                          🔒 Private note (E2EE) · {m.authorLabel}
-                        </span>
-                      )}
-                      <span>{new Date(m.timestamp).toLocaleTimeString()}</span>
-                      {m.direction === 'outbound' && m.status && (
-                        <span className={`status-${m.status}`}>{m.status}</span>
-                      )}
-                    </div>
-                  </div>
-                ))}
-                <div ref={threadEndRef} />
-              </div>
+        <div className="pagination">
+          <button
+            className="btn"
+            disabled={offset === 0}
+            onClick={() => setOffset((o) => Math.max(0, o - PAGE_SIZE))}
+          >
+            Prev
+          </button>
+          <span>
+            {total === 0 ? '0' : `${offset + 1}–${Math.min(offset + PAGE_SIZE, total)}`} of {total}
+          </span>
+          <button
+            className="btn"
+            disabled={offset + PAGE_SIZE >= total}
+            onClick={() => setOffset((o) => o + PAGE_SIZE)}
+          >
+            Next
+          </button>
+        </div>
+      </section>
 
-              <div className="composer-wrap">
-                <div className="composer-tabs">
-                  <div className="composer-tab-group">
-                    <button
-                      type="button"
-                      className={`composer-tab ${composerMode === 'reply' ? 'active-reply' : ''}`}
-                      onClick={() => setComposerMode('reply')}
-                    >
-                      Reply to customer
-                    </button>
-                    <button
-                      type="button"
-                      className={`composer-tab ${composerMode === 'note' ? 'active-note' : ''}`}
-                      onClick={() => setComposerMode('note')}
-                    >
-                      🔒 Private note (E2EE)
-                    </button>
+      {/* Column 3: Active Chat Thread */}
+      <main className="chat-col">
+        {!selectedContact ? (
+          <div className="empty-state">
+            <div style={{ fontWeight: 600, fontSize: 15, color: '#111827' }}>
+              Select a conversation
+            </div>
+            <div>Choose a customer thread from the list to reply or add encrypted team notes.</div>
+          </div>
+        ) : (
+          <>
+            <header className="chat-header">
+              <div className="chat-contact">
+                <span className="avatar-circle">{contactBadge(selectedContact)}</span>
+                <div>
+                  <div className="chat-contact-name">{selectedContact}</div>
+                  <div className="chat-contact-sub">
+                    {selectedConv?.assignee
+                      ? `Claimed by ${selectedConv.assignee === user.sub ? 'you' : selectedConv.assignee}`
+                      : 'Unclaimed'}
+                    {' · '}
+                    {selectedConv?.status || 'open'}
                   </div>
-                  <span className="composer-hint">Enter to send · Shift+Enter for newline</span>
                 </div>
-                <form
-                  className={`composer ${composerMode === 'note' ? 'note-mode' : ''}`}
-                  onSubmit={(e) => void handleSend(e)}
+              </div>
+              <div className="chat-actions">
+                {selectedConv?.assignee === user.sub ? (
+                  <button className="btn" onClick={() => void handleAction('release')}>
+                    Release
+                  </button>
+                ) : (
+                  <button
+                    className="btn"
+                    disabled={Boolean(selectedConv?.assignee && selectedConv.assignee !== user.sub)}
+                    onClick={() => void handleAction('claim')}
+                  >
+                    Claim
+                  </button>
+                )}
+                {selectedConv?.status === 'closed' ? (
+                  <button className="btn btn-dark" onClick={() => void handleAction('reopen')}>
+                    Reopen
+                  </button>
+                ) : (
+                  <button className="btn btn-dark" onClick={() => void handleAction('close')}>
+                    ✓ Close
+                  </button>
+                )}
+              </div>
+            </header>
+
+            <div className="chat-messages">
+              {messages.map((m) => (
+                <div key={m.id} className={`bubble-wrap ${m.direction}`}>
+                  <div className="bubble">{m.text}</div>
+                  <div className="bubble-meta">
+                    <span>
+                      {new Date(m.timestamp).toLocaleTimeString([], {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </span>
+                    {m.direction === 'outbound' && m.status && (
+                      <span className={`status-${m.status}`}>{m.status}</span>
+                    )}
+                  </div>
+                </div>
+              ))}
+              <div ref={threadEndRef} />
+            </div>
+
+            <form className="composer-box" onSubmit={(e) => void handleSendReply(e)}>
+              <textarea
+                rows={2}
+                placeholder="Write a reply to the customer…"
+                value={replyText}
+                onChange={(e) => setReplyText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault();
+                    void handleSendReply(e);
+                  }
+                }}
+              />
+              <div className="composer-footer">
+                <span className="composer-hint">Enter to send · Shift+Enter for newline</span>
+                <button
+                  type="submit"
+                  className="btn btn-send"
+                  disabled={sendingReply || !replyText.trim()}
                 >
-                  <textarea
-                    rows={2}
-                    placeholder={
-                      composerMode === 'note'
-                        ? 'Write an encrypted internal note (only workspace agents can read)…'
-                        : 'Write a reply to the customer…'
+                  {sendingReply ? 'Sending…' : 'Send ➤'}
+                </button>
+              </div>
+            </form>
+          </>
+        )}
+      </main>
+
+      {/* Column 4: Contact Details + E2EE Private Notes */}
+      <aside className="detail-col">
+        {!selectedContact ? (
+          <div className="empty-state">Contact details & private E2EE notes appear here</div>
+        ) : (
+          <>
+            <div className="detail-section">
+              <div className="detail-profile">
+                <span className="avatar-circle">{contactBadge(selectedContact)}</span>
+                <div>
+                  <div style={{ fontWeight: 600, fontSize: 14 }}>{selectedContact}</div>
+                  <div style={{ fontSize: 12, color: '#6b7280' }}>Customer contact</div>
+                </div>
+              </div>
+              <div className="detail-grid">
+                <span className="detail-label">Channel</span>
+                <span className="detail-val">Pigeon</span>
+                <span className="detail-label">Workspace</span>
+                <span className="detail-val">{workspace}</span>
+                <span className="detail-label">Status</span>
+                <span className="detail-val">{selectedConv?.status || 'open'}</span>
+                <span className="detail-label">Assignee</span>
+                <span className="detail-val">{selectedConv?.assignee || 'Unassigned'}</span>
+              </div>
+            </div>
+
+            <div className="detail-section" style={{ borderBottom: 0 }}>
+              <div className="notes-header">
+                <span className="notes-title">Notes</span>
+                <span className="e2ee-badge">🔒 E2EE</span>
+              </div>
+
+              <form className="note-input-card" onSubmit={(e) => void handleSaveNote(e)}>
+                <textarea
+                  rows={2}
+                  placeholder="Write a note… (encrypted in browser)"
+                  value={noteText}
+                  onChange={(e) => setNoteText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) {
+                      e.preventDefault();
+                      void handleSaveNote(e);
                     }
-                    value={replyText}
-                    onChange={(e) => setReplyText(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey) {
-                        e.preventDefault();
-                        void handleSend(e);
-                      }
-                    }}
-                  />
+                  }}
+                />
+                <div className="note-input-actions">
                   <button
                     type="submit"
-                    className={`btn ${composerMode === 'note' ? 'btn-note' : 'btn-primary'}`}
-                    disabled={sending || !replyText.trim()}
+                    className="btn btn-dark"
+                    style={{ padding: '5px 10px', fontSize: 12 }}
+                    disabled={savingNote || !noteText.trim()}
                   >
-                    {sending ? 'Saving…' : composerMode === 'note' ? 'Save note' : 'Send'}
+                    {savingNote ? 'Encrypting…' : 'Save note'}
                   </button>
-                </form>
+                </div>
+              </form>
+
+              <div className="note-list">
+                {notes.length === 0 ? (
+                  <div style={{ fontSize: 12.5, color: '#9ca3af' }}>
+                    No private notes on this thread yet.
+                  </div>
+                ) : (
+                  notes.map((n) => (
+                    <div key={n.id} className="note-card">
+                      <div className="note-author-row">
+                        <span className="note-author">{n.authorLabel}</span>
+                        <span className="note-time">
+                          {new Date(n.timestamp).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </div>
+                      <div className="note-text">{n.text}</div>
+                    </div>
+                  ))
+                )}
               </div>
-            </>
-          )}
-        </section>
-      </div>
+            </div>
+          </>
+        )}
+      </aside>
     </div>
   );
 }
