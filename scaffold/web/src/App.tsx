@@ -55,6 +55,21 @@ interface WsFrame {
 type FilterMode = 'all' | 'open' | 'mine' | 'closed';
 const PAGE_SIZE = 25;
 
+function initialsForUser(name?: string, sub?: string): string {
+  const src = (name || sub || '?').trim();
+  const parts = src.split(/\s+/);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return src.slice(0, 2).toUpperCase();
+}
+
+function contactBadge(contact: string): string {
+  if (contact.startsWith('+1')) return 'US';
+  if (contact.startsWith('+44')) return 'UK';
+  if (contact.startsWith('+49')) return 'DE';
+  if (contact.startsWith('+34')) return 'ES';
+  return contact.slice(-2);
+}
+
 export function App() {
   const [user, setUser] = useState<User | null | undefined>(undefined);
   const [keypair, setKeypair] = useState<AgentKeypair | null>(null);
@@ -80,6 +95,7 @@ export function App() {
   keypairRef.current = keypair;
   const userRef = useRef<User | null | undefined>(undefined);
   userRef.current = user;
+  const threadEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     fetch('/api/me', { credentials: 'include' })
@@ -98,7 +114,6 @@ export function App() {
       });
   }, []);
 
-  // Initialize & publish agent's public ECDH P-256 key; private key stays in browser storage.
   useEffect(() => {
     if (!user) {
       setKeypair(null);
@@ -117,7 +132,7 @@ export function App() {
           body: JSON.stringify({ publicKeyJwk: kp.publicKeyJwk }),
         });
       } catch {
-        // Non-fatal: messaging still works even if WebCrypto is unavailable
+        // Non-fatal
       }
     })();
     return () => {
@@ -215,7 +230,6 @@ export function App() {
     void loadThread(workspace, selectedContact);
   }, [workspace, selectedContact, keypair, loadThread]);
 
-  // Real-time WebSocket with seq tracking and &after= replay on reconnect
   useEffect(() => {
     if (!user || !workspace) return;
     let closedByEffect = false;
@@ -229,9 +243,7 @@ export function App() {
       const url = `${proto}//${location.host}/ws?workspace=${encodeURIComponent(workspace)}${afterPart}`;
       socket = new WebSocket(url);
 
-      socket.onopen = () => {
-        setWsState('connected');
-      };
+      socket.onopen = () => setWsState('connected');
 
       socket.onmessage = (event) => {
         let frame: WsFrame;
@@ -353,6 +365,15 @@ export function App() {
     };
   }, [user, workspace, decodeEncryptedNote]);
 
+  const counts = useMemo(() => {
+    return {
+      all: conversations.length,
+      open: conversations.filter((c) => c.status === 'open').length,
+      mine: user ? conversations.filter((c) => c.assignee === user.sub).length : 0,
+      closed: conversations.filter((c) => c.status === 'closed').length,
+    };
+  }, [conversations, user]);
+
   const filteredConversations = useMemo(() => {
     let list = conversations;
     if (user) {
@@ -377,6 +398,10 @@ export function App() {
       (a, b) => new Date(a.timestamp).getTime() - new Date(b.timestamp).getTime()
     );
   }, [messages, notes]);
+
+  useEffect(() => {
+    threadEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+  }, [timeline.length, selectedContact]);
 
   const selectedConv = useMemo(
     () => conversations.find((c) => c.contact === selectedContact) || null,
@@ -491,8 +516,11 @@ export function App() {
     return (
       <div className="login-shell">
         <div className="login-card">
-          <h1>Switchboard</h1>
-          <p>Loading session…</p>
+          <div className="login-logo">
+            <span className="logo-mark">S</span>
+            <h1>Switchboard</h1>
+          </div>
+          <p className="login-sub">Loading your session…</p>
         </div>
       </div>
     );
@@ -502,11 +530,24 @@ export function App() {
     return (
       <div className="login-shell">
         <div className="login-card">
-          <h1>Switchboard</h1>
-          <p>Shared team inbox for customer support. Sign in with your workspace account to continue.</p>
-          <a className="btn btn-primary" href="/auth/login">
+          <div className="login-logo">
+            <span className="logo-mark">S</span>
+            <h1>Switchboard</h1>
+          </div>
+          <p className="login-sub">
+            Shared multi-tenant support inbox. Collaborate in real time, claim conversations, and keep internal team notes end-to-end encrypted.
+          </p>
+          <div className="login-features">
+            <div className="login-feat">Live WebSockets</div>
+            <div className="login-feat">Atomic Claiming</div>
+            <div className="login-feat">E2EE Notes</div>
+          </div>
+          <a className="btn btn-primary btn-lg" href="/auth/login">
             Sign in with SSO
           </a>
+          <div className="login-accounts">
+            <strong>Workspaces:</strong> <code>ws_acme</code> (Asha, Ben, Eli) · <code>ws_globex</code> (Chloe, Dev, Eli)
+          </div>
         </div>
       </div>
     );
@@ -516,7 +557,12 @@ export function App() {
     <div className="app-shell">
       <header className="topbar">
         <div className="topbar-left">
-          <span className="brand">Switchboard</span>
+          <span className="brand">
+            <span className="logo-mark" style={{ width: 28, height: 28, fontSize: 14, borderRadius: 8 }}>
+              S
+            </span>
+            Switchboard
+          </span>
           <select
             className="ws-select"
             value={workspace}
@@ -529,17 +575,22 @@ export function App() {
               </option>
             ))}
           </select>
-          <span
-            title={`WebSocket: ${wsState}`}
-            style={{ fontSize: 12, color: '#6b7280', display: 'inline-flex', alignItems: 'center', gap: 6 }}
-          >
+          <span className="status-pill" title={`WebSocket: ${wsState}`}>
             <span className={`ws-dot ${wsState}`} />
             {wsState === 'connected' ? 'Live' : wsState === 'reconnecting' ? 'Reconnecting…' : 'Offline'}
           </span>
+          {keypair && (
+            <span className="status-pill" title="Browser WebCrypto ECDH P-256 key active">
+              🔒 E2EE Active
+            </span>
+          )}
         </div>
         <div className="topbar-right">
-          <span style={{ fontSize: 13, color: '#374151' }}>{user.name || user.sub}</span>
-          <button className="btn" onClick={handleLogout}>
+          <span className="user-pill">
+            <span className="user-avatar">{initialsForUser(user.name, user.sub)}</span>
+            {user.name || user.sub}
+          </span>
+          <button className="btn btn-ghost-dark" onClick={handleLogout}>
             Sign out
           </button>
         </div>
@@ -564,7 +615,13 @@ export function App() {
                   className={`filter-chip ${filter === m ? 'active' : ''}`}
                   onClick={() => setFilter(m)}
                 >
-                  {m === 'all' ? 'All' : m === 'open' ? 'Open' : m === 'mine' ? 'Mine' : 'Closed'}
+                  {m === 'all'
+                    ? `All (${counts.all})`
+                    : m === 'open'
+                      ? `Open (${counts.open})`
+                      : m === 'mine'
+                        ? `Mine (${counts.mine})`
+                        : `Closed (${counts.closed})`}
                 </button>
               ))}
             </div>
@@ -582,26 +639,29 @@ export function App() {
                   className={`conv-item ${selectedContact === c.contact ? 'selected' : ''}`}
                   onClick={() => setSelectedContact(c.contact)}
                 >
-                  <div className="conv-row">
-                    <span className="conv-contact">{c.contact}</span>
-                    <span className={`badge ${c.status === 'open' ? 'badge-open' : 'badge-closed'}`}>
-                      {c.status}
-                    </span>
-                  </div>
-                  <div className="conv-preview">
-                    {c.lastMessageDirection === 'outbound' ? 'You: ' : ''}
-                    {c.lastMessageText || 'No messages yet'}
-                  </div>
-                  <div className="conv-meta">
-                    {c.assignee ? (
-                      <span className={`badge ${c.assignee === user.sub ? 'badge-mine' : 'badge-other'}`}>
-                        {c.assignee === user.sub ? 'Assigned to you' : c.assignee}
+                  <span className="contact-avatar">{contactBadge(c.contact)}</span>
+                  <div className="conv-body">
+                    <div className="conv-row">
+                      <span className="conv-contact">{c.contact}</span>
+                      <span className={`badge ${c.status === 'open' ? 'badge-open' : 'badge-closed'}`}>
+                        {c.status}
                       </span>
-                    ) : (
-                      <span>Unassigned</span>
-                    )}
-                    <span>·</span>
-                    <span>{new Date(c.lastActivityAt).toLocaleTimeString()}</span>
+                    </div>
+                    <div className="conv-preview">
+                      {c.lastMessageDirection === 'outbound' ? 'You: ' : ''}
+                      {c.lastMessageText || 'No messages yet'}
+                    </div>
+                    <div className="conv-meta">
+                      {c.assignee ? (
+                        <span className={`badge ${c.assignee === user.sub ? 'badge-mine' : 'badge-other'}`}>
+                          {c.assignee === user.sub ? 'Assigned to you' : c.assignee}
+                        </span>
+                      ) : (
+                        <span>Unassigned</span>
+                      )}
+                      <span>·</span>
+                      <span>{new Date(c.lastActivityAt).toLocaleTimeString()}</span>
+                    </div>
                   </div>
                 </button>
               ))
@@ -631,18 +691,26 @@ export function App() {
 
         <section className="thread-pane">
           {!selectedContact ? (
-            <div className="empty-state">Select a conversation from the inbox</div>
+            <div className="empty-state">
+              <div style={{ fontSize: 16, fontWeight: 600, color: '#334155' }}>
+                Select a conversation
+              </div>
+              <div>Pick a thread from the left to read messages, claim, reply, or leave an E2EE note.</div>
+            </div>
           ) : (
             <>
               <div className="thread-header">
-                <div>
-                  <div style={{ fontWeight: 700, fontSize: 16 }}>{selectedContact}</div>
-                  <div style={{ fontSize: 12, color: '#6b7280', marginTop: 2 }}>
-                    {selectedConv?.assignee
-                      ? `Claimed by ${selectedConv.assignee === user.sub ? 'you' : selectedConv.assignee}`
-                      : 'Unclaimed'}
-                    {' · '}
-                    {selectedConv?.status || 'open'}
+                <div className="thread-title-group">
+                  <span className="contact-avatar">{contactBadge(selectedContact)}</span>
+                  <div>
+                    <div style={{ fontWeight: 700, fontSize: 16 }}>{selectedContact}</div>
+                    <div style={{ fontSize: 12, color: '#64748b', marginTop: 2 }}>
+                      {selectedConv?.assignee
+                        ? `Claimed by ${selectedConv.assignee === user.sub ? 'you' : selectedConv.assignee}`
+                        : 'Unclaimed'}
+                      {' · '}
+                      {selectedConv?.status || 'open'}
+                    </div>
                   </div>
                 </div>
                 <div className="thread-actions">
@@ -678,7 +746,7 @@ export function App() {
                     <div className="msg-foot">
                       {m.direction === 'note' && (
                         <span style={{ color: '#b45309', fontWeight: 600 }}>
-                          Private note (E2EE) · {m.authorLabel}
+                          🔒 Private note (E2EE) · {m.authorLabel}
                         </span>
                       )}
                       <span>{new Date(m.timestamp).toLocaleTimeString()}</span>
@@ -688,24 +756,28 @@ export function App() {
                     </div>
                   </div>
                 ))}
+                <div ref={threadEndRef} />
               </div>
 
               <div className="composer-wrap">
                 <div className="composer-tabs">
-                  <button
-                    type="button"
-                    className={`composer-tab ${composerMode === 'reply' ? 'active-reply' : ''}`}
-                    onClick={() => setComposerMode('reply')}
-                  >
-                    Reply to customer
-                  </button>
-                  <button
-                    type="button"
-                    className={`composer-tab ${composerMode === 'note' ? 'active-note' : ''}`}
-                    onClick={() => setComposerMode('note')}
-                  >
-                    Private note (E2EE)
-                  </button>
+                  <div className="composer-tab-group">
+                    <button
+                      type="button"
+                      className={`composer-tab ${composerMode === 'reply' ? 'active-reply' : ''}`}
+                      onClick={() => setComposerMode('reply')}
+                    >
+                      Reply to customer
+                    </button>
+                    <button
+                      type="button"
+                      className={`composer-tab ${composerMode === 'note' ? 'active-note' : ''}`}
+                      onClick={() => setComposerMode('note')}
+                    >
+                      🔒 Private note (E2EE)
+                    </button>
+                  </div>
+                  <span className="composer-hint">Enter to send · Shift+Enter for newline</span>
                 </div>
                 <form
                   className={`composer ${composerMode === 'note' ? 'note-mode' : ''}`}
