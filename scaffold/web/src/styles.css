@@ -233,6 +233,18 @@ select {
   overflow: hidden;
 }
 
+.workspace-shell.hide-nav {
+  grid-template-columns: 54px 300px 1fr 308px;
+}
+
+.workspace-shell.hide-details {
+  grid-template-columns: 54px 218px 300px 1fr;
+}
+
+.workspace-shell.hide-nav.hide-details {
+  grid-template-columns: 54px 300px 1fr;
+}
+
 /* Rail */
 .icon-rail {
   background: #ffffff;

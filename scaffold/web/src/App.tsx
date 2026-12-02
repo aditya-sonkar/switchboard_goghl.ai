@@ -96,6 +96,8 @@ export function App() {
   const [savingNote, setSavingNote] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [wsState, setWsState] = useState<'connected' | 'reconnecting' | 'disconnected'>('disconnected');
+  const [showNav, setShowNav] = useState(true);
+  const [showDetails, setShowDetails] = useState(true);
 
   const lastSeqRef = useRef<number>(-1);
   const selectedContactRef = useRef<string | null>(null);
@@ -584,7 +586,9 @@ export function App() {
   }
 
   return (
-    <div className="workspace-shell">
+    <div
+      className={`workspace-shell ${!showNav ? 'hide-nav' : ''} ${!showDetails ? 'hide-details' : ''}`}
+    >
       {error && (
         <div className="error-toast" onClick={() => setError(null)} role="alert">
           {error}
@@ -597,6 +601,13 @@ export function App() {
           <span className="logo-mark" title="Switchboard">
             S
           </span>
+          <button
+            className={`rail-btn ${showNav ? 'active' : ''}`}
+            title={showNav ? 'Collapse filters sidebar' : 'Expand filters sidebar'}
+            onClick={() => setShowNav((v) => !v)}
+          >
+            {showNav ? '◧' : '☰'}
+          </button>
           <button
             className="rail-btn active"
             title="Team Inbox"
@@ -634,6 +645,7 @@ export function App() {
       </aside>
 
       {/* Column 1: Inbox Navigation */}
+      {showNav && (
       <aside className="nav-col">
         <div className="search-wrap">
           <span className="search-icon">🔍</span>
@@ -732,6 +744,7 @@ export function App() {
           </div>
         </div>
       </aside>
+      )}
 
       {/* Column 2: Conversation List */}
       <section className="list-col">
@@ -864,6 +877,13 @@ export function App() {
                     ✓ Close
                   </button>
                 )}
+                <button
+                  className="btn"
+                  title={showDetails ? 'Hide details & notes panel' : 'Show details & notes panel'}
+                  onClick={() => setShowDetails((v) => !v)}
+                >
+                  {showDetails ? 'Expand Chat ⤢' : 'Notes & Info ‹'}
+                </button>
               </div>
             </header>
 
@@ -916,6 +936,7 @@ export function App() {
       </main>
 
       {/* Column 4: Contact Details + E2EE Private Notes */}
+      {showDetails && (
       <aside className="detail-col">
         {!selectedContact ? (
           <div className="empty-state">Contact details & private E2EE notes appear here</div>
@@ -998,6 +1019,7 @@ export function App() {
           </>
         )}
       </aside>
+      )}
     </div>
   );
 }
