@@ -606,32 +606,23 @@ export function App() {
             title={showNav ? 'Collapse filters sidebar' : 'Expand filters sidebar'}
             onClick={() => setShowNav((v) => !v)}
           >
-            {showNav ? '◧' : '☰'}
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <rect x="3" y="3" width="18" height="18" rx="2" />
+              <line x1="9" y1="3" x2="9" y2="21" />
+            </svg>
           </button>
           <button
             className="rail-btn active"
-            title="Team Inbox"
+            title="Team Inbox (reset filters)"
             onClick={() => {
               setInboxScope('all');
               setStatusScope('all');
             }}
           >
-            💬
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
+            </svg>
           </button>
-          <span
-            className="rail-btn"
-            title={wsState === 'connected' ? 'WebSocket Live' : 'WebSocket Reconnecting'}
-          >
-            <span
-              className={`dot ${wsState === 'connected' ? 'dot-green' : wsState === 'reconnecting' ? 'dot-amber' : 'dot-red'}`}
-            />
-          </span>
-          <span
-            className="rail-btn"
-            title={keypair ? 'E2EE Key Active (ECDH P-256)' : 'Initializing E2EE'}
-          >
-            🔒
-          </span>
         </div>
 
         <div className="rail-group">
@@ -639,7 +630,11 @@ export function App() {
             {initialsForUser(user.name, user.sub)}
           </span>
           <button className="rail-btn" title="Sign out" onClick={handleLogout}>
-            ⎋
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+              <polyline points="16 17 21 12 16 7" />
+              <line x1="21" y1="12" x2="9" y2="12" />
+            </svg>
           </button>
         </div>
       </aside>
@@ -882,7 +877,11 @@ export function App() {
                   title={showDetails ? 'Hide details & notes panel' : 'Show details & notes panel'}
                   onClick={() => setShowDetails((v) => !v)}
                 >
-                  {showDetails ? 'Expand Chat ⤢' : 'Notes & Info ‹'}
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="3" y="3" width="18" height="18" rx="2" />
+                    <line x1="15" y1="3" x2="15" y2="21" />
+                  </svg>
+                  <span>{showDetails ? 'Hide panel' : 'Notes & Info'}</span>
                 </button>
               </div>
             </header>
