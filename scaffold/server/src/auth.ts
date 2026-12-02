@@ -155,6 +155,9 @@ export async function handleLogin(req: Request, res: Response): Promise<void> {
     authUrl.searchParams.set('nonce', nonce);
     authUrl.searchParams.set('code_challenge', codeChallenge);
     authUrl.searchParams.set('code_challenge_method', 'S256');
+    if (typeof req.query.login === 'string' && /^u_[a-z0-9_]+$/i.test(req.query.login)) {
+      authUrl.searchParams.set('login', req.query.login);
+    }
 
     res.redirect(302, authUrl.toString());
   } catch (err) {

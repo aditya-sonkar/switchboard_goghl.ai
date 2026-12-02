@@ -539,26 +539,45 @@ export function App() {
   }
 
   if (user === null) {
+    const accounts = [
+      { sub: 'u_asha', name: 'Asha Rao', email: 'asha@acme.test', role: 'ws_acme · admin' },
+      { sub: 'u_ben', name: 'Ben Ortiz', email: 'ben@acme.test', role: 'ws_acme · agent' },
+      { sub: 'u_chloe', name: 'Chloe Martin', email: 'chloe@globex.test', role: 'ws_globex · admin' },
+      { sub: 'u_dev', name: 'Dev Patel', email: 'dev@globex.test', role: 'ws_globex · agent' },
+      { sub: 'u_eli', name: 'Eli Novak', email: 'eli@contractor.test', role: 'acme + globex' },
+    ];
     return (
       <div className="login-shell">
         <div className="login-card">
-          <div className="login-logo">
-            <span className="logo-mark">S</span>
-            <h1>Switchboard</h1>
+          <div className="login-top">
+            <div className="login-logo">
+              <span className="logo-mark">S</span>
+              <h1>Switchboard</h1>
+            </div>
+            <span className="login-pill">Team Inbox</span>
           </div>
           <p className="login-sub">
-            Shared multi-tenant support inbox. Real-time messaging, atomic conversation claiming, and end-to-end encrypted internal notes.
+            Sign in to handle customer threads in real time, claim conversations, and share end-to-end encrypted internal notes.
           </p>
-          <div className="login-features">
-            <div className="login-feat">Live WebSockets</div>
-            <div className="login-feat">Atomic Claiming</div>
-            <div className="login-feat">E2EE Notes</div>
-          </div>
-          <a className="btn btn-dark btn-lg" href="/auth/login">
-            Sign in with SSO
+          <a className="btn btn-sso btn-lg" href="/auth/login">
+            Continue with SSO
           </a>
-          <div className="login-accounts">
-            <strong>Workspaces:</strong> <code>ws_acme</code> (Asha, Ben, Eli) · <code>ws_globex</code> (Chloe, Dev, Eli)
+          <div className="login-divider">Quick sign in (OIDC)</div>
+          <div className="quick-accounts">
+            {accounts.map((a) => (
+              <a key={a.sub} className="quick-account" href={`/auth/login?login=${a.sub}`}>
+                <div className="quick-account-left">
+                  <span className="avatar-circle" style={{ width: 30, height: 30, fontSize: 11 }}>
+                    {initialsForUser(a.name, a.sub)}
+                  </span>
+                  <div>
+                    <div className="quick-account-name">{a.name}</div>
+                    <div className="quick-account-email">{a.email}</div>
+                  </div>
+                </div>
+                <span className="quick-account-role">{a.role}</span>
+              </a>
+            ))}
           </div>
         </div>
       </div>
